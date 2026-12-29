@@ -1,2 +1,5 @@
 <Solution>
+  <Folder Name="/src/">
+    <Project Path="src/EveCrucible.Python/EveCrucible.Python.csproj" />
+  </Folder>
 </Solution>
