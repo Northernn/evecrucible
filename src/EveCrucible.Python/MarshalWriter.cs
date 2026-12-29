@@ -7,14 +7,19 @@ public sealed class MarshalWriter
 {
     private readonly MemoryStream _stream = new();
 
-    public byte[] ToArray(bool includeHeader = true)
+    public byte[] ToArray(int saveCount = 0, bool includeHeader = true)
     {
-        if (!includeHeader)
-            return _stream.ToArray();
+        if (saveCount < 0)
+            throw new ArgumentOutOfRangeException(nameof(saveCount), "Save count cannot be negative.");
 
-        var result = new byte[_stream.Length + 1];
-        result[0] = 0x7E;
-        _stream.ToArray().CopyTo(result, 1);
+        byte[] body = _stream.ToArray();
+        if (!includeHeader)
+            return body;
+
+        var result = new byte[1 + 4 + body.Length];
+        result[0] = (byte)MarshalOpcode.Header;
+        BinaryPrimitives.WriteInt32LittleEndian(result.AsSpan(1, 4), saveCount);
+        body.CopyTo(result, 5);
         return result;
     }
 
@@ -23,24 +28,41 @@ public sealed class MarshalWriter
         switch (value)
         {
             case PyNone:
-                _stream.WriteByte(0x01); // Confirm exact opcode byte in evemu_Crucible
+                _stream.WriteByte((byte)MarshalOpcode.None);
                 break;
 
             case PyBool b:
-                _stream.WriteByte(b.Value ? (byte)0x26 : (byte)0x27); // Placeholder: verify against Crucible
+                _stream.WriteByte((byte)(b.Value ? MarshalOpcode.True : MarshalOpcode.False));
                 break;
 
             case PyInt i:
                 WriteInt(i.Value);
                 break;
 
+            case PyFloat f:
+                WriteFloat(f.Value);
+                break;
+
             case PyString s:
                 WriteAsciiString(s.Value);
+                break;
+
+            case PyList l:
+                WriteList(l);
                 break;
 
             case PyTuple t:
                 WriteTuple(t);
                 break;
+
+            case PyDict d:
+                WriteDict(d);
+                break;
+
+	    case PySubStruct sub:
+	        _stream.WriteByte((byte)MarshalOpcode.SubStruct);
+	        WriteValue(sub.Sub);
+	        break;
 
             default:
                 throw new NotSupportedException($"MarshalWriter does not yet support {value.Kind}");
@@ -49,41 +71,140 @@ public sealed class MarshalWriter
 
     private void WriteInt(long value)
     {
+        if (value == 0) { _stream.WriteByte((byte)MarshalOpcode.ZeroInteger); return; }
+        if (value == 1) { _stream.WriteByte((byte)MarshalOpcode.OneInteger); return; }
+
+        if (value is >= sbyte.MinValue and <= sbyte.MaxValue)
+        {
+            _stream.WriteByte((byte)MarshalOpcode.Byte);
+            _stream.WriteByte(unchecked((byte)(sbyte)value));
+            return;
+        }
+
+        if (value is >= short.MinValue and <= short.MaxValue)
+        {
+            _stream.WriteByte((byte)MarshalOpcode.SignedShort);
+            Span<byte> buf = stackalloc byte[2];
+            BinaryPrimitives.WriteInt16LittleEndian(buf, (short)value);
+            _stream.Write(buf);
+            return;
+        }
+
         if (value is >= int.MinValue and <= int.MaxValue)
         {
-            _stream.WriteByte(0x05); // Placeholder: verify Int32 opcode in evemu_Crucible
+            _stream.WriteByte((byte)MarshalOpcode.Long);
             Span<byte> buf = stackalloc byte[4];
             BinaryPrimitives.WriteInt32LittleEndian(buf, (int)value);
             _stream.Write(buf);
             return;
         }
 
-        _stream.WriteByte(0x06); // Placeholder: verify Int64 opcode
+        _stream.WriteByte((byte)MarshalOpcode.LongLong);
         Span<byte> buf64 = stackalloc byte[8];
         BinaryPrimitives.WriteInt64LittleEndian(buf64, value);
         _stream.Write(buf64);
     }
 
+    private void WriteFloat(double value)
+    {
+        if (value == 0.0)
+        {
+            _stream.WriteByte((byte)MarshalOpcode.ZeroReal);
+            return;
+        }
+
+        _stream.WriteByte((byte)MarshalOpcode.Real);
+        Span<byte> buf = stackalloc byte[8];
+        BinaryPrimitives.WriteInt64LittleEndian(buf, BitConverter.DoubleToInt64Bits(value));
+        _stream.Write(buf);
+    }
+
     private void WriteAsciiString(string value)
     {
-        byte[] bytes = Encoding.ASCII.GetBytes(value);
-        _stream.WriteByte(0x13); // Placeholder: verify string opcode
-        WriteSize(bytes.Length);
+        if (value.Length == 0)
+        {
+            _stream.WriteByte((byte)MarshalOpcode.EmptyString);
+            return;
+        }
+
+        byte[] bytes = Encoding.Latin1.GetBytes(value);
+        if (bytes.Length == 1)
+        {
+            _stream.WriteByte((byte)MarshalOpcode.CharString);
+            _stream.WriteByte(bytes[0]);
+            return;
+        }
+
+        if (bytes.Length <= byte.MaxValue)
+        {
+            _stream.WriteByte((byte)MarshalOpcode.ShortString);
+            _stream.WriteByte((byte)bytes.Length);
+            _stream.Write(bytes);
+            return;
+        }
+
+        _stream.WriteByte((byte)MarshalOpcode.LongString);
+        Span<byte> lenBuf = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(lenBuf, bytes.Length);
+        _stream.Write(lenBuf);
         _stream.Write(bytes);
+    }
+
+    private void WriteList(PyList list)
+    {
+        if (list.Items.Count == 0)
+        {
+            _stream.WriteByte((byte)MarshalOpcode.EmptyList);
+            return;
+        }
+
+        if (list.Items.Count == 1)
+        {
+            _stream.WriteByte((byte)MarshalOpcode.OneList);
+            WriteValue(list.Items[0]);
+            return;
+        }
+
+        _stream.WriteByte((byte)MarshalOpcode.List);
+        WriteSize(list.Items.Count);
+        foreach (var item in list.Items)
+            WriteValue(item);
     }
 
     private void WriteTuple(PyTuple tuple)
     {
-        _stream.WriteByte(0x1E); // Placeholder: verify tuple opcode
+        if (tuple.Items.Count == 0)
+        {
+            _stream.WriteByte((byte)MarshalOpcode.EmptyTuple);
+            return;
+        }
+
+        if (tuple.Items.Count == 1)
+        {
+            _stream.WriteByte((byte)MarshalOpcode.OneTuple);
+            WriteValue(tuple.Items[0]);
+            return;
+        }
+
+        _stream.WriteByte((byte)MarshalOpcode.Tuple);
         WriteSize(tuple.Items.Count);
         foreach (var item in tuple.Items)
             WriteValue(item);
     }
 
+    private void WriteDict(PyDict dict)
+    {
+        _stream.WriteByte((byte)MarshalOpcode.Dict);
+        WriteSize(dict.Entries.Count);
+        foreach (var (key, value) in dict.Entries)
+        {
+            WriteValue(value);
+            WriteValue(key);
+        }
+    }
+
     private void WriteSize(int length)
     {
-        // EVE marshal uses variable-length size encoding for larger counts;
-        // start with a helper and match evemu_Crucible's exact ReadSize/WriteSize logic.
         if (length < 0xFF)
         {
             _stream.WriteByte((byte)length);
