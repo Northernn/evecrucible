@@ -2,4 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/EveCrucible.Python/EveCrucible.Python.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/EveCrucible.Python.Tests/EveCrucible.Python.Tests.csproj" />
+  </Folder>
 </Solution>
