@@ -4,7 +4,9 @@
     <ProjectReference Include="..\EveCrucible.Python\EveCrucible.Python.csproj" />
     <ProjectReference Include="..\EveCrucible.Network\EveCrucible.Network.csproj" />
     <ProjectReference Include="..\EveCrucible.Common\EveCrucible.Common.csproj" />
+    <PackageReference Include="MySqlConnector" Version="2.*" />
   </ItemGroup>
+
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>

@@ -23,6 +23,7 @@ public enum PyRepKind
     SubStruct,
     SubStream,
     ChecksumedStream,
+    Token,
     Object,
     ObjectEx
 }
@@ -161,3 +162,8 @@ public sealed class PyObjectEx(bool isType2, PyRep header, IReadOnlyList<PyRep> 
     public override PyRepKind Kind => PyRepKind.ObjectEx;
 }
 
+public sealed class PyToken(string token) : PyRep
+{
+    public string Token { get; } = token;
+    public override PyRepKind Kind => PyRepKind.Token;
+}

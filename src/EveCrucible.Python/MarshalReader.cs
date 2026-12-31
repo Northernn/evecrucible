@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace EveCrucible.Python;
@@ -64,6 +65,7 @@ public sealed class MarshalReader(ReadOnlySpan<byte> data, IReadOnlyList<string>
             MarshalOpcode.OneInteger => new PyInt(1),
             MarshalOpcode.Byte => new PyInt((sbyte)ReadByte()),
             MarshalOpcode.SignedShort => new PyInt(BinaryPrimitives.ReadInt16LittleEndian(ReadSpan(2))),
+	    MarshalOpcode.VarInteger => ReadVarInteger(),
             MarshalOpcode.Long => new PyInt(BinaryPrimitives.ReadInt32LittleEndian(ReadSpan(4))),
             MarshalOpcode.LongLong => new PyInt(BinaryPrimitives.ReadInt64LittleEndian(ReadSpan(8))),
             MarshalOpcode.ZeroReal => new PyFloat(0.0),
@@ -71,10 +73,11 @@ public sealed class MarshalReader(ReadOnlySpan<byte> data, IReadOnlyList<string>
             MarshalOpcode.EmptyString => new PyString(string.Empty),
             MarshalOpcode.CharString => new PyString(Encoding.Latin1.GetString(ReadSpan(1))),
             MarshalOpcode.ShortString => new PyString(Encoding.Latin1.GetString(ReadSpan(ReadByte()))),
-	    MarshalOpcode.LongString => new PyString(Encoding.Latin1.GetString(ReadSpan(ReadSize()))),
+            MarshalOpcode.LongString => new PyString(Encoding.Latin1.GetString(ReadSpan(ReadSize()))),
             MarshalOpcode.EmptyWString => new PyWString(string.Empty),
             MarshalOpcode.WStringUCS2Char => new PyWString(Encoding.Unicode.GetString(ReadSpan(2))),
             MarshalOpcode.WStringUCS2 => new PyWString(Encoding.Unicode.GetString(ReadSpan(ReadSize() * 2))),
+            MarshalOpcode.WStringUTF8 => new PyWString(Encoding.UTF8.GetString(ReadSpan(ReadSize()))),
             MarshalOpcode.StringTableItem => ReadStringTableEntry(),
             MarshalOpcode.Buffer => new PyBuffer(ReadSpan(ReadSize()).ToArray()),
             MarshalOpcode.EmptyTuple => new PyTuple([]),
@@ -88,8 +91,10 @@ public sealed class MarshalReader(ReadOnlySpan<byte> data, IReadOnlyList<string>
             MarshalOpcode.SubStream => ReadSubStream(),
             MarshalOpcode.TwoTuple => new PyTuple([ReadValue(), ReadValue()]),
             MarshalOpcode.SavedStreamElement => ReadSavedStreamElement(),
-	    MarshalOpcode.ObjectEx1 => ReadObjectEx(isType2: false),
-	    MarshalOpcode.ObjectEx2 => ReadObjectEx(isType2: true),
+            MarshalOpcode.ObjectEx1 => ReadObjectEx(isType2: false),
+            MarshalOpcode.ObjectEx2 => ReadObjectEx(isType2: true),
+            MarshalOpcode.Object => ReadObject(),
+	    MarshalOpcode.Token => new PyString(Encoding.Latin1.GetString(ReadSpan(ReadByte()))),
             _ => throw new NotSupportedException($"Marshal opcode 0x{rawOpcode:X2} at offset {_offset - 1}")
         };
 
@@ -197,7 +202,6 @@ public sealed class MarshalReader(ReadOnlySpan<byte> data, IReadOnlyList<string>
         return _storedObjects[zeroBased]!;
     }
 
-
     private PyObjectEx ReadObjectEx(bool isType2)
     {
         PyRep header = ReadValue();
@@ -223,6 +227,41 @@ public sealed class MarshalReader(ReadOnlySpan<byte> data, IReadOnlyList<string>
         return new PyObjectEx(isType2, header, listData, dictData);
     }
 
+    private PyObject ReadObject()
+    {
+        PyRep type = ReadValue();
+        if (type is not PyString typeStr)
+            throw new InvalidDataException($"PyObject expected string type, got {type.Kind}.");
+
+        PyRep arguments = ReadValue();
+        return new PyObject(false, typeStr.Value, arguments);
+    }
+
+    private PyRep ReadVarInteger()
+    {
+        int length = ReadSize();
+        ReadOnlySpan<byte> bytes = ReadSpan(length);
+
+        if (length == 0)
+            return new PyInt(0);
+
+        if (length <= sizeof(int))
+        {
+            int value = 0;
+            bytes.CopyTo(MemoryMarshal.AsBytes(new Span<int>(ref value)));
+            return new PyInt(value);
+        }
+
+        if (length <= sizeof(long))
+        {
+            long value = 0;
+            bytes.CopyTo(MemoryMarshal.AsBytes(new Span<long>(ref value)));
+            return new PyInt(value);
+        }
+
+        return new PyBuffer(bytes.ToArray());
+    }
+
     private byte PeekByte() =>
         _offset < _bodyEnd ? _data[_offset] : throw new EndOfStreamException();
-    }
+}

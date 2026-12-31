@@ -39,12 +39,20 @@ public sealed class MarshalWriter
                 WriteInt(i.Value);
                 break;
 
+	    case PyLong l:
+                WriteInt((long)l.Value);
+                break;
+
             case PyFloat f:
                 WriteFloat(f.Value);
                 break;
 
             case PyString s:
                 WriteAsciiString(s.Value);
+                break;
+
+	    case PyWString ws:
+                WriteWString(ws.Value);
                 break;
 
             case PyList l:
@@ -62,6 +70,28 @@ public sealed class MarshalWriter
 	    case PySubStruct sub:
 	        _stream.WriteByte((byte)MarshalOpcode.SubStruct);
 	        WriteValue(sub.Sub);
+	        break;
+
+	    case PyObject obj:
+	        WriteObject(obj);
+	        break;
+
+	    case PySubStream sub:
+	        WriteSubStream(sub);
+	        break;
+
+	    case PyBuffer buf:
+                _stream.WriteByte((byte)MarshalOpcode.Buffer);
+                WriteSize(buf.Data.Length);
+                _stream.Write(buf.Data);
+                break;
+
+	    case PyObjectEx objEx:
+	        WriteObjectEx(objEx);
+	        break;
+
+	    case PyToken tok:
+	        WriteToken(tok);
 	        break;
 
             default:
@@ -186,22 +216,30 @@ public sealed class MarshalWriter
             return;
         }
 
+        if (tuple.Items.Count == 2)
+        {
+            _stream.WriteByte((byte)MarshalOpcode.TwoTuple);
+            WriteValue(tuple.Items[0]);
+            WriteValue(tuple.Items[1]);
+            return;
+        }
+
         _stream.WriteByte((byte)MarshalOpcode.Tuple);
         WriteSize(tuple.Items.Count);
         foreach (var item in tuple.Items)
             WriteValue(item);
     }
 
-    private void WriteDict(PyDict dict)
+private void WriteDict(PyDict dict)
+{
+    _stream.WriteByte((byte)MarshalOpcode.Dict);
+    WriteSize(dict.Entries.Count);
+    foreach (var (key, value) in dict.Entries)
     {
-        _stream.WriteByte((byte)MarshalOpcode.Dict);
-        WriteSize(dict.Entries.Count);
-        foreach (var (key, value) in dict.Entries)
-        {
-            WriteValue(value);
-            WriteValue(key);
-        }
+        WriteValue(value);
+        WriteValue(key);
     }
+}
 
     private void WriteSize(int length)
     {
@@ -216,4 +254,68 @@ public sealed class MarshalWriter
         BinaryPrimitives.WriteInt32LittleEndian(buf, length);
         _stream.Write(buf);
     }
+
+    private void WriteObject(PyObject obj)
+    {
+        _stream.WriteByte((byte)MarshalOpcode.Object);
+        WriteValue(new PyString(obj.TypeName));
+        WriteValue(obj.Args);
+    }
+
+    private void WriteSubStream(PySubStream sub)
+    {
+        byte[] payload = sub.RawData;
+        if (payload.Length == 0 && sub.Decoded is not null)
+        {
+	    var inner = new MarshalWriter();
+	    inner.WriteValue(sub.Decoded);
+	    payload = inner.ToArray(includeHeader: false);
+        }
+
+        _stream.WriteByte((byte)MarshalOpcode.SubStream);
+        WriteSize(payload.Length);
+        _stream.Write(payload, 0, payload.Length);
+    }
+
+    private void WriteObjectEx(PyObjectEx objEx)
+    {
+        _stream.WriteByte((byte)(objEx.IsType2 ? MarshalOpcode.ObjectEx2 : MarshalOpcode.ObjectEx1));
+        WriteValue(objEx.Header);
+
+        foreach (PyRep item in objEx.ListData)
+            WriteValue(item);
+
+        _stream.WriteByte((byte)MarshalOpcode.PackedTerminator);
+
+        foreach (var kvp in objEx.DictData)
+        {
+            WriteValue(kvp.Key);
+            WriteValue(kvp.Value);
+        }
+
+        _stream.WriteByte((byte)MarshalOpcode.PackedTerminator);
+    }
+
+    private void WriteToken(PyToken tok)
+    {
+        _stream.WriteByte((byte)MarshalOpcode.Token);
+        byte[] bytes = Encoding.ASCII.GetBytes(tok.Token);
+        _stream.WriteByte(checked((byte)bytes.Length));
+        _stream.Write(bytes);
+    }
+
+    private void WriteWString(string value)
+    {
+        if (value.Length == 0)
+        {
+            _stream.WriteByte((byte)MarshalOpcode.EmptyWString);
+            return;
+        }
+
+        byte[] utf8 = Encoding.UTF8.GetBytes(value);
+        _stream.WriteByte((byte)MarshalOpcode.WStringUTF8);
+        WriteSize(utf8.Length);
+        _stream.Write(utf8);
+    }
+
 }
